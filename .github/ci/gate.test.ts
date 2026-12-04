@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareTokens, decide, failClosed, formatSummary, tokensFromFiles, type DecideInput, type Note } from "./gate.ts";
+import { compareTokens, decide, failClosed, formatSummary, latchTime, tokensFromFiles, type DecideInput, type Note } from "./gate.ts";
 const head = "a".repeat(40);
 const note = (body: string, login = "cursor[bot]", createdAt = "2026-01-02T00:00:00Z", id = 2): Note => ({
   login, body, createdAt, id, userType: login === "cursor[bot]" ? "Bot" : "User", appId: login === "cursor[bot]" ? 1210556 : null,
@@ -43,11 +43,12 @@ test("merge only on a trusted PASS for this head", () => {
 test("a later comment does not un-draft", () => {
   const pass = note(`PASS at ${head}`);
   const thanks = note("thanks", "stranger", "2026-01-03T00:00:00Z", 3);
-  const draft = { draft: true, paths: ["tokens/color.json"], labels: [], breaking: [], baseVersion: "0.1.0", headVersion: "0.2.0", head, notes: [pass, thanks], latchAt: "2026-01-02T12:00:00Z" };
+  const latchAt = latchTime({ event: "committed", committer: { date: "2026-01-05T00:00:00Z" } });
+  const draft = { draft: true, paths: ["tokens/color.json"], labels: [], breaking: [], baseVersion: "0.1.0", headVersion: "0.2.0", head, notes: [pass, thanks], latchAt };
   assert.deepEqual(decide({ ...draft, passAt: null }), { action: "cancel", blocks: [{ kind: "draft" }] });
   assert.equal(decide({ ...draft, passAt: pass.createdAt }).action, "cancel");
-  const again = note(`PASS at ${head}`, "cursor[bot]", "2026-01-04T00:00:00Z", 5);
-  assert.deepEqual(decide({ ...draft, passAt: again.createdAt, latchAt: "2026-01-03T00:00:00Z", notes: [again] }), { action: "merge", markReady: true });
+  const again = note(`PASS at ${head}`, "cursor[bot]", "2026-01-06T00:00:00Z", 5);
+  assert.deepEqual(decide({ ...draft, passAt: again.createdAt, latchAt: latchTime({ event: "converted_to_draft", created_at: "2026-01-03T00:00:00Z" }), notes: [again] }), { action: "merge", markReady: true });
 });
 test("a bad version disables auto-merge then fails", () => {
   const order: string[] = [];

@@ -2,15 +2,14 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
 export type Breaking = { readonly kind: "changed"; readonly token: string; readonly base: string; readonly head: string } | { readonly kind: "removed"; readonly token: string; readonly base: string };
 export type Note = { readonly login: string; readonly body: string; readonly createdAt: string; readonly id: number; readonly userType: string; readonly appId: number | null };
 export type Block = { readonly kind: "protected" | "breaking-label" | "breaking" | "major" | "fail" | "no-pass" | "draft"; readonly paths?: readonly string[]; readonly changes?: readonly Breaking[]; readonly from?: string; readonly to?: string };
 export type Decision = { readonly action: "merge"; readonly markReady: boolean } | { readonly action: "cancel"; readonly blocks: readonly Block[] } | { readonly action: "hold" };
 export type DecideInput = {
   readonly draft: boolean; readonly passAt: string | null; readonly latchAt: string | null; readonly paths: readonly string[];
-  readonly labels: readonly string[]; readonly breaking: readonly Breaking[];
-  readonly baseVersion: string | null; readonly headVersion: string | null; readonly notes: readonly Note[]; readonly head: string;
+  readonly labels: readonly string[]; readonly breaking: readonly Breaking[]; readonly baseVersion: string | null;
+  readonly headVersion: string | null; readonly notes: readonly Note[]; readonly head: string;
 };
 const VERDICT = /^(PASS\+NOTES|PASS|FAIL) at ([0-9a-f]{40})\b/i;
 const CURSOR_APP = 1210556;
@@ -91,8 +90,7 @@ function collect(node: unknown, label: string, tokens: Map<string, string>): voi
     const next = `${label}.${key}`;
     if (!isRecord(value)) throw new Error(`${next} is not an object`);
     if (!("$value" in value)) { collect(value, next, tokens); continue; }
-    if (typeof value.$value !== "string") throw new Error(`${next} $value is not a string`);
-    if (tokens.has(key)) throw new Error(`duplicate token ${key}`);
+    if (typeof value.$value !== "string" || tokens.has(key)) throw new Error(tokens.has(key) ? `duplicate token ${key}` : `${next} $value is not a string`);
     tokens.set(key, value.$value);
   }
 }
@@ -189,15 +187,16 @@ function triggeringPass(head: string): string | null {
   const verdict = note ? latestVerdict([note], head) : null;
   return note && (verdict === "PASS" || verdict === "PASS+NOTES") ? note.createdAt : null;
 }
+export function latchTime(item: unknown): string | null {
+  if (!isRecord(item) || (item.event !== "committed" && item.event !== "converted_to_draft" && item.event !== "head_ref_force_pushed")) return null;
+  if (typeof item.created_at === "string") return item.created_at;
+  const committer = isRecord(item.committer) ? item.committer : null;
+  return committer && typeof committer.date === "string" ? committer.date : null;
+}
 function latestLatch(slug: string, number: string): string | null {
   const pages = ghJson(["api", "--paginate", "--slurp", `repos/${slug}/issues/${number}/timeline?per_page=100`]);
   if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) throw new Error("timeline was not a list");
-  let latest: string | null = null;
-  for (const item of pages.flat()) {
-    if (!isRecord(item) || typeof item.created_at !== "string" || (item.event !== "converted_to_draft" && item.event !== "committed" && item.event !== "head_ref_force_pushed")) continue;
-    if (latest === null || item.created_at > latest) latest = item.created_at;
-  }
-  return latest;
+  return pages.flat().reduce<string | null>((latest, item) => { const time = latchTime(item); return time !== null && (latest === null || time > latest) ? time : latest; }, null);
 }
 function asPull(body: unknown) {
   if (!isRecord(body) || !isRecord(body.head) || !isRecord(body.base) || typeof body.head.sha !== "string" || typeof body.base.sha !== "string" || typeof body.node_id !== "string" || !Array.isArray(body.labels)) throw new Error("pull request is missing a sha");
