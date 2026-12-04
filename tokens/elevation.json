@@ -1,0 +1,6 @@
+{
+  "elevation": {
+    "shadow": { "$value": "0 4px 24px rgba(0,0,0,0.4)", "$type": "shadow" },
+    "shadow-glow": { "$value": "0 2px 12px rgba(34,211,238,0.25)", "$type": "shadow" }
+  }
+}

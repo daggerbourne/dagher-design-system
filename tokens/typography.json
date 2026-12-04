@@ -1,0 +1,21 @@
+{
+  "typography": {
+    "font-sans": { "$value": "\"Inter\", system-ui, -apple-system, sans-serif", "$type": "fontFamily" },
+    "font-mono": { "$value": "ui-monospace, \"SFMono-Regular\", \"JetBrains Mono\", Menlo, Consolas, monospace", "$type": "fontFamily" },
+    "fs-xs": { "$value": "0.875rem", "$type": "dimension", "$description": "14px: badges/legal only, weight>=500" },
+    "fs-sm": { "$value": "1rem", "$type": "dimension", "$description": "16px: labels, hints, table cells" },
+    "fs-body": { "$value": "1.0625rem", "$type": "dimension", "$description": "17px" },
+    "fs-lg": { "$value": "1.25rem", "$type": "dimension" },
+    "fs-h3": { "$value": "1.5rem", "$type": "dimension" },
+    "fs-h2": { "$value": "clamp(1.75rem, 3vw, 2.25rem)", "$type": "dimension" },
+    "fs-h1": { "$value": "clamp(2rem, 5vw, 3.25rem)", "$type": "dimension" },
+    "lh-body": { "$value": "1.6", "$type": "number" },
+    "lh-tight": { "$value": "1.2", "$type": "number" },
+    "lh-heading": { "$value": "1.15", "$type": "number" },
+    "tracking-heading": { "$value": "-0.02em", "$type": "dimension" },
+    "fw-regular": { "$value": "400", "$type": "fontWeight" },
+    "fw-medium": { "$value": "500", "$type": "fontWeight" },
+    "fw-semibold": { "$value": "600", "$type": "fontWeight" },
+    "fw-bold": { "$value": "700", "$type": "fontWeight" }
+  }
+}

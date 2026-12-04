@@ -1,0 +1,8 @@
+{
+  "layout": {
+    "container": { "$value": "min(72rem, 100% - 2rem)", "$type": "other" },
+    "nav-height": { "$value": "4.5rem", "$type": "dimension" },
+    "tap": { "$value": "44px", "$type": "dimension", "$description": "min target; WCAG 2.5.8 AA floor is 24px, we use 44" },
+    "control-h": { "$value": "48px", "$type": "dimension" }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "radius": {
+    "radius": { "$value": "0.75rem", "$type": "dimension" },
+    "radius-sm": { "$value": "0.5rem", "$type": "dimension" },
+    "radius-pill": { "$value": "999px", "$type": "dimension" }
+  }
+}
