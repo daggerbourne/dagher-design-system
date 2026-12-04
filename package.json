@@ -3,12 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": {
-    "build": "node --experimental-strip-types scripts/build.ts",
-    "test": "node --experimental-strip-types --test tests/tokens.test.ts"
-  },
+  "files": ["dist"],
+  "types": "./dist/ts/index.d.ts",
   "exports": {
     ".": { "types": "./dist/ts/index.d.ts", "default": "./dist/ts/index.ts" },
     "./css": "./dist/css/tokens.css"
+  },
+  "scripts": {
+    "build": "node --experimental-strip-types scripts/build.ts",
+    "prepare": "npm run build",
+    "test": "node --experimental-strip-types --test tests/tokens.test.ts"
   }
 }
