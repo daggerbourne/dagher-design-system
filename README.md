@@ -11,6 +11,6 @@ Breaking changes, rule files, and major versions need Valentino's explicit yes. 
 - The pull request touches `RULES*`, `AGENTS.md`, or `.github/**`.
 - `package.json` `version` moves to a higher major version.
 
-`FAIL at <sha>` for the current head cancels auto-merge. A new push cancels it until a later PASS names the new head. The gate marks a draft ready only while it handles that PASS, then enables squash auto-merge. Converting the pull request back to draft cancels auto-merge until a new PASS comment.
+`FAIL at <sha>` for the current head cancels auto-merge. A new push cancels it until a later PASS names the new head. The gate marks a draft ready only for that PASS when it is newer than the latest push or draft conversion. A later comment leaves the draft in draft.
 
 `main` has to allow auto-merge, allow squash as the only merge method, and require the `ci` check.

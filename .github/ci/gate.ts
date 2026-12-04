@@ -1,28 +1,19 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type Breaking =
-  | { readonly kind: "changed"; readonly token: string; readonly base: string; readonly head: string }
-  | { readonly kind: "removed"; readonly token: string; readonly base: string };
-export type Note = { readonly login: string; readonly body: string; readonly createdAt: string; readonly id: number };
-export type Block =
-  | { readonly kind: "protected"; readonly paths: readonly string[] }
-  | { readonly kind: "breaking-label" }
-  | { readonly kind: "breaking"; readonly changes: readonly Breaking[] }
-  | { readonly kind: "major"; readonly from: string; readonly to: string }
-  | { readonly kind: "fail" }
-  | { readonly kind: "no-pass" }
-  | { readonly kind: "draft" };
-export type Decision = { readonly action: "merge"; readonly markReady: boolean } | { readonly action: "cancel"; readonly blocks: readonly Block[] };
+export type Breaking = { readonly kind: "changed"; readonly token: string; readonly base: string; readonly head: string } | { readonly kind: "removed"; readonly token: string; readonly base: string };
+export type Note = { readonly login: string; readonly body: string; readonly createdAt: string; readonly id: number; readonly userType: string; readonly appId: number | null };
+export type Block = { readonly kind: "protected" | "breaking-label" | "breaking" | "major" | "fail" | "no-pass" | "draft"; readonly paths?: readonly string[]; readonly changes?: readonly Breaking[]; readonly from?: string; readonly to?: string };
+export type Decision = { readonly action: "merge"; readonly markReady: boolean } | { readonly action: "cancel"; readonly blocks: readonly Block[] } | { readonly action: "hold" };
 export type DecideInput = {
-  readonly draft: boolean; readonly commentEvent: boolean; readonly paths: readonly string[];
+  readonly draft: boolean; readonly passAt: string | null; readonly latchAt: string | null; readonly paths: readonly string[];
   readonly labels: readonly string[]; readonly breaking: readonly Breaking[];
   readonly baseVersion: string | null; readonly headVersion: string | null; readonly notes: readonly Note[]; readonly head: string;
 };
 const VERDICT = /^(PASS\+NOTES|PASS|FAIL) at ([0-9a-f]{40})\b/i;
-const TRUSTED = new Set(["cursor[bot]", "daggerbourne"]);
+const CURSOR_APP = 1210556;
 const READY = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{number}}}";
 const ENABLE = "mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){pullRequest{number}}}";
 const DISABLE = "mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){pullRequest{number}}}";
@@ -45,10 +36,7 @@ export function formatSummary(changes: readonly Breaking[]): string {
   if (changes.length === 0) return "No breaking token changes.\n";
   const cell = (value: string) => `\`${value.replaceAll("|", "\\|").replaceAll("`", "\\`")}\``;
   const lines = ["| Token | Change | Base | Head |", "| --- | --- | --- | --- |"];
-  for (const change of changes) {
-    const headCell = change.kind === "changed" ? ` | ${cell(change.head)}` : " |  ";
-    lines.push(`| ${cell(change.token)} | ${change.kind === "changed" ? "changed" : "removed"} | ${cell(change.base)}${headCell} |`);
-  }
+  for (const change of changes) lines.push(`| ${cell(change.token)} | ${change.kind === "changed" ? "changed" : "removed"} | ${cell(change.base)}${change.kind === "changed" ? ` | ${cell(change.head)}` : " |  "} |`);
   return `${lines.join("\n")}\n`;
 }
 export function isProtected(file: string): boolean {
@@ -56,17 +44,17 @@ export function isProtected(file: string): boolean {
   return file.slice(file.lastIndexOf("/") + 1).startsWith("RULES");
 }
 export function isMajorBump(base: string | null, head: string | null): boolean {
-  const major = (version: string) => {
-    const match = /^(\d+)\./.exec(version);
-    if (!match?.[1]) throw new Error(`bad version ${version}`);
-    return Number(match[1]);
-  };
+  const major = (version: string) => { const match = /^(\d+)\./.exec(version); if (!match?.[1]) throw new Error(`bad version ${version}`); return Number(match[1]); };
   return base !== null && head !== null && major(head) > major(base);
+}
+export function trusted(note: Note): boolean {
+  if (note.login === "cursor[bot]") return note.userType === "Bot" && note.appId === CURSOR_APP;
+  return note.login === "daggerbourne" && note.userType === "User";
 }
 export function latestVerdict(notes: readonly Note[], head: string): "PASS" | "PASS+NOTES" | "FAIL" | null {
   const want = head.toLowerCase();
   const hits = notes.flatMap((note) => {
-    if (!TRUSTED.has(note.login)) return [];
+    if (!trusted(note)) return [];
     const match = VERDICT.exec(note.body.split(/\r?\n/, 1)[0]?.trim() ?? "");
     const outcome = match?.[1]?.toUpperCase();
     if (!match?.[2] || match[2].toLowerCase() !== want || (outcome !== "PASS" && outcome !== "PASS+NOTES" && outcome !== "FAIL")) return [];
@@ -88,8 +76,13 @@ export function decide(input: DecideInput): Decision {
   if (verdict === "FAIL") blocks.push({ kind: "fail" });
   else if (verdict !== "PASS" && verdict !== "PASS+NOTES") blocks.push({ kind: "no-pass" });
   if (blocks.length > 0) return { action: "cancel", blocks };
-  if (input.draft && !input.commentEvent) return { action: "cancel", blocks: [{ kind: "draft" }] };
-  return { action: "merge", markReady: input.draft };
+  const fresh = input.passAt !== null && (input.latchAt === null || Date.parse(input.passAt) > Date.parse(input.latchAt));
+  if (fresh) return { action: "merge", markReady: input.draft };
+  if (!input.draft && (verdict === "PASS" || verdict === "PASS+NOTES")) return { action: "hold" };
+  return { action: "cancel", blocks: input.draft ? [{ kind: "draft" }] : blocks };
+}
+export function failClosed(run: () => number, disable: () => void): number {
+  try { return run(); } catch { try { disable(); } catch { return 1; } return 1; }
 }
 function collect(node: unknown, label: string, tokens: Map<string, string>): void {
   if (!isRecord(node)) throw new Error(`${label} is not an object`);
@@ -136,10 +129,8 @@ function versionAt(sha: string): string | null {
   const text = show(sha, "package.json");
   if (text === null) return null;
   const parsed: unknown = JSON.parse(text);
-  if (!isRecord(parsed)) throw new Error("package.json is not an object");
-  if (parsed.version === undefined) return null;
-  if (typeof parsed.version !== "string") throw new Error("package.json version is not a string");
-  return parsed.version;
+  if (!isRecord(parsed) || (parsed.version !== undefined && typeof parsed.version !== "string")) throw new Error("bad package.json version");
+  return typeof parsed.version === "string" ? parsed.version : null;
 }
 function env(name: string): string {
   const value = process.env[name];
@@ -177,32 +168,41 @@ function reportBreaking(): number {
   const changes = compareTokens(loadTokens(base), loadTokens(head));
   const summary = formatSummary(changes);
   process.stdout.write(summary);
-  const file = process.env.GITHUB_STEP_SUMMARY;
-  if (file) appendFileSync(file, `## Breaking tokens\n\n${summary}`);
-  const number = process.env.PR_NUMBER;
-  if (number) syncLabel(number, changes.length > 0);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Breaking tokens\n\n${summary}`);
+  if (process.env.PR_NUMBER) syncLabel(process.env.PR_NUMBER, changes.length > 0);
   return 0;
+}
+function asNote(item: unknown): Note | null {
+  if (!isRecord(item) || typeof item.body !== "string" || typeof item.created_at !== "string" || typeof item.id !== "number" || !isRecord(item.user) || typeof item.user.login !== "string" || typeof item.user.type !== "string") return null;
+  const app = isRecord(item.performed_via_github_app) ? item.performed_via_github_app : null;
+  return { login: item.user.login, body: item.body, createdAt: item.created_at, id: item.id, userType: item.user.type, appId: app && typeof app.id === "number" ? app.id : null };
 }
 function loadNotes(slug: string, number: string): Note[] {
   const pages = ghJson(["api", "--paginate", "--slurp", `repos/${slug}/issues/${number}/comments?per_page=100`]);
   if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) throw new Error("comments were not a list");
-  return pages.flat().flatMap((item) => {
-    if (!isRecord(item) || typeof item.body !== "string" || typeof item.created_at !== "string" || typeof item.id !== "number") return [];
-    const login = isRecord(item.user) && typeof item.user.login === "string" ? item.user.login : "";
-    return login ? [{ login, body: item.body, createdAt: item.created_at, id: item.id }] : [];
-  });
+  return pages.flat().flatMap((item) => { const note = asNote(item); return note ? [note] : []; });
+}
+function triggeringPass(head: string): string | null {
+  if (process.env.GITHUB_EVENT_NAME !== "issue_comment" || !process.env.GITHUB_EVENT_PATH) return null;
+  const payload: unknown = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+  const note = isRecord(payload) ? asNote(payload.comment) : null;
+  const verdict = note ? latestVerdict([note], head) : null;
+  return note && (verdict === "PASS" || verdict === "PASS+NOTES") ? note.createdAt : null;
+}
+function latestLatch(slug: string, number: string): string | null {
+  const pages = ghJson(["api", "--paginate", "--slurp", `repos/${slug}/issues/${number}/timeline?per_page=100`]);
+  if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) throw new Error("timeline was not a list");
+  let latest: string | null = null;
+  for (const item of pages.flat()) {
+    if (!isRecord(item) || typeof item.created_at !== "string" || (item.event !== "converted_to_draft" && item.event !== "committed" && item.event !== "head_ref_force_pushed")) continue;
+    if (latest === null || item.created_at > latest) latest = item.created_at;
+  }
+  return latest;
 }
 function asPull(body: unknown) {
-  if (!isRecord(body) || !isRecord(body.head) || !isRecord(body.base) || typeof body.head.sha !== "string" || typeof body.base.sha !== "string" || typeof body.node_id !== "string" || !Array.isArray(body.labels)) {
-    throw new Error("pull request is missing a sha");
-  }
-  return {
-    nodeId: body.node_id, head: body.head.sha, base: body.base.sha, draft: body.draft === true, open: body.state === "open",
-    labels: body.labels.map((item) => {
-      if (!isRecord(item) || typeof item.name !== "string") throw new Error("label is missing a name");
-      return item.name;
-    }),
-  };
+  if (!isRecord(body) || !isRecord(body.head) || !isRecord(body.base) || typeof body.head.sha !== "string" || typeof body.base.sha !== "string" || typeof body.node_id !== "string" || !Array.isArray(body.labels)) throw new Error("pull request is missing a sha");
+  const labels = body.labels.map((item) => { if (!isRecord(item) || typeof item.name !== "string") throw new Error("label is missing a name"); return item.name; });
+  return { nodeId: body.node_id, head: body.head.sha, base: body.base.sha, draft: body.draft === true, open: body.state === "open", labels };
 }
 function mutate(query: string, id: string, ignore: (message: string) => boolean): void {
   const result = gh(["api", "graphql", "-f", `query=${query}`, "-f", `id=${id}`]);
@@ -215,22 +215,25 @@ function automerge(): number {
   const slug = repoSlug();
   const pull = asPull(ghJson(["api", `repos/${slug}/pulls/${number}`]));
   if (!pull.open) { process.stdout.write("pull request is not open\n"); return 0; }
-  const fetched = spawnSync("git", ["fetch", "--no-tags", "origin", `pull/${number}/head`], { encoding: "utf8" });
-  if (fetched.status !== 0) throw new Error(fetched.stderr.trim() || "git fetch failed");
-  const decision = decide({
-    draft: pull.draft, commentEvent: process.env.GITHUB_EVENT_NAME === "issue_comment", labels: pull.labels, head: pull.head,
-    paths: git(["diff", "--name-only", "--no-renames", `${pull.base}...${pull.head}`]).split("\n").filter((file) => file !== ""),
-    breaking: compareTokens(loadTokens(pull.base), loadTokens(pull.head)),
-    baseVersion: versionAt(pull.base), headVersion: versionAt(pull.head), notes: loadNotes(slug, number),
-  });
-  process.stdout.write(`${JSON.stringify(decision)}\n`);
-  if (decision.action === "cancel") {
-    mutate(DISABLE, pull.nodeId, (message) => /auto/i.test(message) && /not|cannot|can't|disabled/i.test(message));
+  return failClosed(() => {
+    const fetched = spawnSync("git", ["fetch", "--no-tags", "origin", `pull/${number}/head`], { encoding: "utf8" });
+    if (fetched.status !== 0) throw new Error(fetched.stderr.trim() || "git fetch failed");
+    const decision = decide({
+      draft: pull.draft, passAt: triggeringPass(pull.head), latchAt: latestLatch(slug, number), labels: pull.labels, head: pull.head,
+      paths: git(["diff", "--name-only", "--no-renames", `${pull.base}...${pull.head}`]).split("\n").filter((file) => file !== ""),
+      breaking: compareTokens(loadTokens(pull.base), loadTokens(pull.head)),
+      baseVersion: versionAt(pull.base), headVersion: versionAt(pull.head), notes: loadNotes(slug, number),
+    });
+    process.stdout.write(`${JSON.stringify(decision)}\n`);
+    if (decision.action === "hold") return 0;
+    if (decision.action === "cancel") {
+      mutate(DISABLE, pull.nodeId, (message) => /auto/i.test(message) && /not|cannot|can't|disabled/i.test(message));
+      return 0;
+    }
+    if (decision.markReady) mutate(READY, pull.nodeId, (message) => /already ready/i.test(message));
+    mutate(ENABLE, pull.nodeId, (message) => /already/i.test(message) && /auto/i.test(message));
     return 0;
-  }
-  if (decision.markReady) mutate(READY, pull.nodeId, (message) => /already ready/i.test(message));
-  mutate(ENABLE, pull.nodeId, (message) => /already/i.test(message) && /auto/i.test(message));
-  return 0;
+  }, () => mutate(DISABLE, pull.nodeId, () => true));
 }
 function main(): number {
   if (process.argv[2] === "breaking") return reportBreaking();
