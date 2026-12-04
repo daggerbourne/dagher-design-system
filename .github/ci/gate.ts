@@ -1,0 +1,245 @@
+import { appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export type Breaking =
+  | { readonly kind: "changed"; readonly token: string; readonly base: string; readonly head: string }
+  | { readonly kind: "removed"; readonly token: string; readonly base: string };
+export type Note = { readonly login: string; readonly body: string; readonly createdAt: string; readonly id: number };
+export type Block =
+  | { readonly kind: "protected"; readonly paths: readonly string[] }
+  | { readonly kind: "breaking-label" }
+  | { readonly kind: "breaking"; readonly changes: readonly Breaking[] }
+  | { readonly kind: "major"; readonly from: string; readonly to: string }
+  | { readonly kind: "fail" }
+  | { readonly kind: "no-pass" }
+  | { readonly kind: "draft" };
+export type Decision = { readonly action: "merge"; readonly markReady: boolean } | { readonly action: "cancel"; readonly blocks: readonly Block[] };
+export type DecideInput = {
+  readonly draft: boolean; readonly commentEvent: boolean; readonly paths: readonly string[];
+  readonly labels: readonly string[]; readonly breaking: readonly Breaking[];
+  readonly baseVersion: string | null; readonly headVersion: string | null; readonly notes: readonly Note[]; readonly head: string;
+};
+const VERDICT = /^(PASS\+NOTES|PASS|FAIL) at ([0-9a-f]{40})\b/i;
+const TRUSTED = new Set(["cursor[bot]", "daggerbourne"]);
+const READY = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{number}}}";
+const ENABLE = "mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){pullRequest{number}}}";
+const DISABLE = "mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){pullRequest{number}}}";
+
+export function tokensFromFiles(files: ReadonlyMap<string, string>): Map<string, string> {
+  const tokens = new Map<string, string>();
+  for (const [file, text] of files) collect(JSON.parse(text) as unknown, file, tokens);
+  return tokens;
+}
+export function compareTokens(base: ReadonlyMap<string, string>, head: ReadonlyMap<string, string>): Breaking[] {
+  const changes: Breaking[] = [];
+  for (const [token, value] of base) {
+    const next = head.get(token);
+    if (next === undefined) changes.push({ kind: "removed", token, base: value });
+    else if (next !== value) changes.push({ kind: "changed", token, base: value, head: next });
+  }
+  return changes.sort((a, b) => (a.token < b.token ? -1 : a.token > b.token ? 1 : 0));
+}
+export function formatSummary(changes: readonly Breaking[]): string {
+  if (changes.length === 0) return "No breaking token changes.\n";
+  const cell = (value: string) => `\`${value.replaceAll("|", "\\|").replaceAll("`", "\\`")}\``;
+  const lines = ["| Token | Change | Base | Head |", "| --- | --- | --- | --- |"];
+  for (const change of changes) {
+    const headCell = change.kind === "changed" ? ` | ${cell(change.head)}` : " |  ";
+    lines.push(`| ${cell(change.token)} | ${change.kind === "changed" ? "changed" : "removed"} | ${cell(change.base)}${headCell} |`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+export function isProtected(file: string): boolean {
+  if (file === "AGENTS.md" || file.endsWith("/AGENTS.md") || file === ".github" || file.startsWith(".github/")) return true;
+  return file.slice(file.lastIndexOf("/") + 1).startsWith("RULES");
+}
+export function isMajorBump(base: string | null, head: string | null): boolean {
+  const major = (version: string) => {
+    const match = /^(\d+)\./.exec(version);
+    if (!match?.[1]) throw new Error(`bad version ${version}`);
+    return Number(match[1]);
+  };
+  return base !== null && head !== null && major(head) > major(base);
+}
+export function latestVerdict(notes: readonly Note[], head: string): "PASS" | "PASS+NOTES" | "FAIL" | null {
+  const want = head.toLowerCase();
+  const hits = notes.flatMap((note) => {
+    if (!TRUSTED.has(note.login)) return [];
+    const match = VERDICT.exec(note.body.split(/\r?\n/, 1)[0]?.trim() ?? "");
+    const outcome = match?.[1]?.toUpperCase();
+    if (!match?.[2] || match[2].toLowerCase() !== want || (outcome !== "PASS" && outcome !== "PASS+NOTES" && outcome !== "FAIL")) return [];
+    return [{ outcome, createdAt: note.createdAt, id: note.id }];
+  });
+  hits.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.id - a.id));
+  return hits[0]?.outcome ?? null;
+}
+export function decide(input: DecideInput): Decision {
+  const blocks: Block[] = [];
+  const paths = input.paths.filter(isProtected);
+  if (paths.length > 0) blocks.push({ kind: "protected", paths });
+  if (input.labels.includes("breaking")) blocks.push({ kind: "breaking-label" });
+  if (input.breaking.length > 0) blocks.push({ kind: "breaking", changes: input.breaking });
+  if (input.baseVersion !== null && input.headVersion !== null && isMajorBump(input.baseVersion, input.headVersion)) {
+    blocks.push({ kind: "major", from: input.baseVersion, to: input.headVersion });
+  }
+  const verdict = latestVerdict(input.notes, input.head);
+  if (verdict === "FAIL") blocks.push({ kind: "fail" });
+  else if (verdict !== "PASS" && verdict !== "PASS+NOTES") blocks.push({ kind: "no-pass" });
+  if (blocks.length > 0) return { action: "cancel", blocks };
+  if (input.draft && !input.commentEvent) return { action: "cancel", blocks: [{ kind: "draft" }] };
+  return { action: "merge", markReady: input.draft };
+}
+function collect(node: unknown, label: string, tokens: Map<string, string>): void {
+  if (!isRecord(node)) throw new Error(`${label} is not an object`);
+  for (const [key, value] of Object.entries(node)) {
+    if (key.startsWith("$")) continue;
+    const next = `${label}.${key}`;
+    if (!isRecord(value)) throw new Error(`${next} is not an object`);
+    if (!("$value" in value)) { collect(value, next, tokens); continue; }
+    if (typeof value.$value !== "string") throw new Error(`${next} $value is not a string`);
+    if (tokens.has(key)) throw new Error(`duplicate token ${key}`);
+    tokens.set(key, value.$value);
+  }
+}
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function git(args: readonly string[]): string {
+  const result = spawnSync("git", args, { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(result.stderr.trim() || `git ${args[0] ?? "command"} failed`);
+  return result.stdout;
+}
+function show(sha: string, file: string): string | null {
+  const result = spawnSync("git", ["show", `${sha}:${file}`], { encoding: "utf8" });
+  if (result.status === 0) return result.stdout;
+  if (/does not exist|exists on disk/.test(result.stderr)) return null;
+  throw new Error(result.stderr.trim() || `git show ${file} failed`);
+}
+function ensureCommit(sha: string): void {
+  if (spawnSync("git", ["cat-file", "-e", `${sha}^{commit}`]).status === 0) return;
+  const fetched = spawnSync("git", ["fetch", "--no-tags", "--depth", "1", "origin", sha], { encoding: "utf8" });
+  if (fetched.status !== 0 || spawnSync("git", ["cat-file", "-e", `${sha}^{commit}`]).status !== 0) throw new Error(fetched.stderr.trim() || `missing commit ${sha}`);
+}
+function loadTokens(sha: string): Map<string, string> {
+  const files = new Map<string, string>();
+  for (const file of git(["ls-tree", "-r", "--name-only", sha]).split("\n")) {
+    if (!file.startsWith("tokens/") || !file.endsWith(".json")) continue;
+    const text = show(sha, file);
+    if (text === null) throw new Error(`missing ${file} at ${sha}`);
+    files.set(file, text);
+  }
+  return tokensFromFiles(files);
+}
+function versionAt(sha: string): string | null {
+  const text = show(sha, "package.json");
+  if (text === null) return null;
+  const parsed: unknown = JSON.parse(text);
+  if (!isRecord(parsed)) throw new Error("package.json is not an object");
+  if (parsed.version === undefined) return null;
+  if (typeof parsed.version !== "string") throw new Error("package.json version is not a string");
+  return parsed.version;
+}
+function env(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`missing ${name}`);
+  return value;
+}
+function gh(args: readonly string[], input?: string) {
+  const result = spawnSync("gh", args, { encoding: "utf8", input });
+  return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+}
+function ghJson(args: readonly string[]): unknown {
+  const result = gh(args);
+  if (result.code !== 0) throw new Error(result.stderr.trim() || result.stdout.trim() || "gh failed");
+  return result.stdout ? (JSON.parse(result.stdout) as unknown) : null;
+}
+function repoSlug(): string {
+  const [owner, repo, extra] = env("GITHUB_REPOSITORY").split("/");
+  if (!owner || !repo || extra !== undefined) throw new Error("GITHUB_REPOSITORY is not owner/repo");
+  return `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+}
+function syncLabel(number: string, breaking: boolean): void {
+  const slug = repoSlug();
+  const created = gh(["api", "--method", "POST", `repos/${slug}/labels`, "--input", "-"], JSON.stringify({ name: "breaking", color: "b60205", description: "Token value changed or token removed" }));
+  if (created.code !== 0 && !/HTTP 422/.test(created.stderr)) throw new Error(created.stderr.trim() || "label create failed");
+  const pathName = `repos/${slug}/issues/${number}/labels${breaking ? "" : "/breaking"}`;
+  const body = breaking ? JSON.stringify({ labels: ["breaking"] }) : undefined;
+  const result = gh(["api", "--method", breaking ? "POST" : "DELETE", pathName, ...(body ? ["--input", "-"] : [])], body);
+  if (result.code !== 0 && !(!breaking && /HTTP 404/.test(result.stderr))) throw new Error(result.stderr.trim() || "label update failed");
+}
+function reportBreaking(): number {
+  const base = env("BASE_SHA");
+  const head = env("HEAD_SHA");
+  ensureCommit(base);
+  ensureCommit(head);
+  const changes = compareTokens(loadTokens(base), loadTokens(head));
+  const summary = formatSummary(changes);
+  process.stdout.write(summary);
+  const file = process.env.GITHUB_STEP_SUMMARY;
+  if (file) appendFileSync(file, `## Breaking tokens\n\n${summary}`);
+  const number = process.env.PR_NUMBER;
+  if (number) syncLabel(number, changes.length > 0);
+  return 0;
+}
+function loadNotes(slug: string, number: string): Note[] {
+  const pages = ghJson(["api", "--paginate", "--slurp", `repos/${slug}/issues/${number}/comments?per_page=100`]);
+  if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) throw new Error("comments were not a list");
+  return pages.flat().flatMap((item) => {
+    if (!isRecord(item) || typeof item.body !== "string" || typeof item.created_at !== "string" || typeof item.id !== "number") return [];
+    const login = isRecord(item.user) && typeof item.user.login === "string" ? item.user.login : "";
+    return login ? [{ login, body: item.body, createdAt: item.created_at, id: item.id }] : [];
+  });
+}
+function asPull(body: unknown) {
+  if (!isRecord(body) || !isRecord(body.head) || !isRecord(body.base) || typeof body.head.sha !== "string" || typeof body.base.sha !== "string" || typeof body.node_id !== "string" || !Array.isArray(body.labels)) {
+    throw new Error("pull request is missing a sha");
+  }
+  return {
+    nodeId: body.node_id, head: body.head.sha, base: body.base.sha, draft: body.draft === true, open: body.state === "open",
+    labels: body.labels.map((item) => {
+      if (!isRecord(item) || typeof item.name !== "string") throw new Error("label is missing a name");
+      return item.name;
+    }),
+  };
+}
+function mutate(query: string, id: string, ignore: (message: string) => boolean): void {
+  const result = gh(["api", "graphql", "-f", `query=${query}`, "-f", `id=${id}`]);
+  if (result.code === 0 || ignore(`${result.stderr}\n${result.stdout}`)) return;
+  throw new Error(result.stderr.trim() || "GraphQL error");
+}
+function automerge(): number {
+  env("GITHUB_TOKEN");
+  const number = env("PR_NUMBER");
+  const slug = repoSlug();
+  const pull = asPull(ghJson(["api", `repos/${slug}/pulls/${number}`]));
+  if (!pull.open) { process.stdout.write("pull request is not open\n"); return 0; }
+  const fetched = spawnSync("git", ["fetch", "--no-tags", "origin", `pull/${number}/head`], { encoding: "utf8" });
+  if (fetched.status !== 0) throw new Error(fetched.stderr.trim() || "git fetch failed");
+  const decision = decide({
+    draft: pull.draft, commentEvent: process.env.GITHUB_EVENT_NAME === "issue_comment", labels: pull.labels, head: pull.head,
+    paths: git(["diff", "--name-only", "--no-renames", `${pull.base}...${pull.head}`]).split("\n").filter((file) => file !== ""),
+    breaking: compareTokens(loadTokens(pull.base), loadTokens(pull.head)),
+    baseVersion: versionAt(pull.base), headVersion: versionAt(pull.head), notes: loadNotes(slug, number),
+  });
+  process.stdout.write(`${JSON.stringify(decision)}\n`);
+  if (decision.action === "cancel") {
+    mutate(DISABLE, pull.nodeId, (message) => /auto/i.test(message) && /not|cannot|can't|disabled/i.test(message));
+    return 0;
+  }
+  if (decision.markReady) mutate(READY, pull.nodeId, (message) => /already ready/i.test(message));
+  mutate(ENABLE, pull.nodeId, (message) => /already/i.test(message) && /auto/i.test(message));
+  return 0;
+}
+function main(): number {
+  if (process.argv[2] === "breaking") return reportBreaking();
+  if (process.argv[2] === "automerge") return automerge();
+  throw new Error("usage: gate.ts breaking|automerge");
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { process.exitCode = main(); } catch (error: unknown) {
+    process.stderr.write(`${error instanceof Error ? error.message : "gate failed"}\n`);
+    process.exitCode = 1;
+  }
+}
