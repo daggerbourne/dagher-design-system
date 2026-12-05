@@ -1,12 +1,12 @@
 # dagher-design-system
 Shared design tokens, boards and components (dark and light) for all of Valentino's apps.
 
-Values come from TurnKeyIT-V3 `design/tokens.css`, approved Oct 24, 2026. `tokens/themes/dark.json` is the only theme file. Run `npm run build`, then `npm test`. Output is `dist/css/tokens.css`, `dist/ts/index.ts`, and `dist/ts/index.d.ts`. `prepare` builds `dist/` on git install. Open `preview/index.html` after a build. The toggle sets `data-theme`.
+Values come from TurnKeyIT-V3 `design/tokens.css`, approved Oct 24, 2026. Dark stays on `:root`. `[data-theme="light"]` applies the light values. `[data-theme="auto"]` applies them only inside `@media (prefers-color-scheme: light)`. `[data-theme="dark"]` and a missing attribute stay dark. This matches the TurnKeyIT logo embed. See `docs/contrast.md`. Run `npm run build`, then `npm test`. Output is `dist/css/tokens.css`, `dist/ts/index.ts`, and `dist/ts/index.d.ts`. `prepare` builds `dist/` on git install. Open `preview/index.html` after a build. The toggle sets `data-theme`.
 
 ## Consuming
 
 ```
-"@daggerbourne/dagher-design-system": "github:daggerbourne/dagher-design-system#v0.1.0"
+"@daggerbourne/dagher-design-system": "github:daggerbourne/dagher-design-system#v0.2.0"
 import "@daggerbourne/dagher-design-system/css";
 import { tokens } from "@daggerbourne/dagher-design-system";
 ```
