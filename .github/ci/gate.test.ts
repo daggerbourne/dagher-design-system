@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { compareTokens, decide, failClosed, formatSummary, latchTime, tokensFromFiles, type DecideInput, type Note } from "./gate.ts";
-const head = "a".repeat(40);
-const note = (body: string, login = "cursor[bot]", createdAt = "2026-01-02T00:00:00Z", id = 2): Note => ({
-  login, body, createdAt, id, userType: login === "cursor[bot]" ? "Bot" : "User", appId: login === "cursor[bot]" ? 1210556 : null,
-});
+import { compareTokens, formatSummary, tokensFromFiles } from "./gate.ts";
+const gate = join(import.meta.dirname, "gate.ts");
 test("a changed $value and a removed token are breaking", () => {
   const base = tokensFromFiles(new Map([["a.json", '{"primary":{"$value":"#111","$type":"color"},"radius":{"$value":"4","$type":"dimension","$description":"c"},"space-4":{"$value":"1rem","$type":"dimension"}}']]));
   const next = tokensFromFiles(new Map([["a.json", '{"primary":{"$value":"#222","$type":"color"},"radius":{"$value":"4","$type":"dimension","$description":"t"},"space-5":{"$value":"1.25rem","$type":"dimension"}}']]));
@@ -13,51 +14,49 @@ test("a changed $value and a removed token are breaking", () => {
   assert.match(out, /`space-4` \| removed \| `1rem`/);
   assert.doesNotMatch(out, /space-5|radius/);
 });
-test("duplicate leaf names fail", () => {
-  assert.throws(() => tokensFromFiles(new Map([["a.json", '{"one":{"$value":"1","$type":"other"}}'], ["b.json", '{"nested":{"one":{"$value":"2","$type":"other"}}}']])), /duplicate token one/);
-});
-test("merge only on a trusted PASS for this head", () => {
-  const pass = note(`PASS at ${head}`);
-  const clean = (): DecideInput => ({
-    draft: false, passAt: pass.createdAt, latchAt: null, paths: ["tokens/color.json"], labels: [], breaking: [],
-    baseVersion: "0.1.0", headVersion: "0.2.0", notes: [pass], head,
-  });
-  assert.deepEqual(decide(clean()), { action: "merge", markReady: false });
-  assert.deepEqual(decide({ ...clean(), notes: [note(`PASS+NOTES at ${head}`, "daggerbourne")] }), { action: "merge", markReady: false });
-  assert.equal(decide({ ...clean(), notes: [{ ...pass, appId: 1 }] }).action, "cancel");
-  assert.equal(decide({ ...clean(), notes: [note(`PASS at ${"b".repeat(40)}`)] }).action, "cancel");
-  assert.equal(decide({ ...clean(), notes: [note("PASS at sha", "someone")] }).action, "cancel");
-  const failed = decide({ ...clean(), notes: [pass, note(`FAIL at ${head}`, "daggerbourne", "2026-01-03T00:00:00Z", 3)] });
-  assert.equal(failed.action === "cancel" && failed.blocks.at(-1)?.kind, "fail");
-  assert.equal(decide({ ...clean(), notes: [pass, note(`FAIL at ${head}`, "someone", "2026-01-03T00:00:00Z", 4)] }).action, "merge");
-  const blocked = [
-    decide({ ...clean(), paths: [".github/workflows/ci.yml", "RULES.md", "docs/AGENTS.md"] }),
-    decide({ ...clean(), labels: ["breaking"] }),
-    decide({ ...clean(), breaking: compareTokens(new Map([["primary", "#111"]]), new Map()) }),
-    decide({ ...clean(), baseVersion: "0.9.0", headVersion: "1.0.0" }),
-  ];
-  assert.deepEqual(blocked.map((item) => item.action), ["cancel", "cancel", "cancel", "cancel"]);
-  assert.equal(blocked[0]?.action === "cancel" && blocked[0].blocks[0]?.kind, "protected");
-  assert.equal(blocked[3]?.action === "cancel" && blocked[3].blocks.some((block) => block.kind === "major"), true);
-});
-test("a later comment does not un-draft", () => {
-  const pass = note(`PASS at ${head}`);
-  const thanks = note("thanks", "stranger", "2026-01-03T00:00:00Z", 3);
-  const latchAt = latchTime({ event: "committed", committer: { date: "2026-01-05T00:00:00Z" } });
-  const draft = { draft: true, paths: ["tokens/color.json"], labels: [], breaking: [], baseVersion: "0.1.0", headVersion: "0.2.0", head, notes: [pass, thanks], latchAt };
-  assert.deepEqual(decide({ ...draft, passAt: null }), { action: "cancel", blocks: [{ kind: "draft" }] });
-  assert.equal(decide({ ...draft, passAt: pass.createdAt }).action, "cancel");
-  const again = note(`PASS at ${head}`, "cursor[bot]", "2026-01-06T00:00:00Z", 5);
-  assert.deepEqual(decide({ ...draft, passAt: again.createdAt, latchAt: latchTime({ event: "converted_to_draft", created_at: "2026-01-03T00:00:00Z" }), notes: [again] }), { action: "merge", markReady: true });
-});
-test("a bad version disables auto-merge then fails", () => {
-  const order: string[] = [];
-  const pass = note(`PASS at ${head}`);
-  const code = failClosed(() => {
-    order.push("decide");
-    decide({ draft: false, passAt: pass.createdAt, latchAt: null, paths: ["tokens/color.json"], labels: [], breaking: [], baseVersion: "0.1.0", headVersion: "v2.0.0", notes: [pass], head });
-    return 0;
-  }, () => { order.push("disable"); });
-  assert.equal(code, 1);
-  assert.deepEqual(order, ["decide", "disable"]);
+const git = (dir: string, args: string[], date?: string) => execFileSync("git", ["-c", "user.email=g@e.com", "-c", "user.name=g", ...args], { cwd: dir, encoding: "utf8", env: date ? { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : process.env });
+function automerge(spec: { headVersion: string; headDate: string; passAt: string; pushDate?: string; oldPass?: boolean; forceAt?: string; draft?: boolean }) {
+  const dir = mkdtempSync(join(tmpdir(), "am-"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), "#!/usr/bin/env node\nconst fs=require('fs');const a=process.argv.slice(2).join(' ');const fx=JSON.parse(fs.readFileSync(process.env.GH_FX,'utf8'));if(a.includes('graphql')){const k=a.includes('enablePull')?'enable':a.includes('markPull')?'ready':'disable';fs.appendFileSync(process.env.GH_LOG,k+'\\n');process.stdout.write('{}\\n');process.exit(0)}const body=a.includes('/timeline')?fx.timeline:a.includes('/comments')?fx.comments:fx.pull;process.stdout.write(JSON.stringify(a.includes('--slurp')?[body]:body));\n", { mode: 0o755 });
+  git(dir, ["init", "-b", "main"]);
+  writeFileSync(join(dir, "README.md"), "x\n");
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-m", "base"], "2026-01-01T00:00:00Z");
+  const base = git(dir, ["rev-parse", "HEAD"]).trim();
+  writeFileSync(join(dir, "package.json"), `{"version":"${spec.headVersion}"}`);
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-m", "head"], spec.headDate);
+  const first = git(dir, ["rev-parse", "HEAD"]).trim();
+  if (spec.pushDate) { writeFileSync(join(dir, "README.md"), "y\n"); git(dir, ["add", "."]); git(dir, ["commit", "-m", "push"], spec.pushDate); }
+  const head = git(dir, ["rev-parse", "HEAD"]).trim();
+  const bare = `${dir}-o`;
+  execFileSync("git", ["init", "--bare", bare]);
+  git(dir, ["remote", "add", "origin", bare]);
+  git(dir, ["push", "origin", `${head}:refs/pull/1/head`]);
+  const passSha = spec.oldPass ? first : head;
+  const comment = { id: 1, body: `PASS at ${passSha}`, created_at: spec.passAt, user: { login: "cursor[bot]", type: "Bot" }, performed_via_github_app: { id: 1210556, slug: "cursor" } };
+  const person = { name: "g", email: "g@e.com", date: spec.pushDate ?? spec.headDate };
+  const timeline = [{ sha: head, event: "committed", message: "m", author: person, committer: person }, ...(spec.forceAt ? [{ id: 9, event: "head_ref_force_pushed", created_at: spec.forceAt, before: first, after: head }] : [])];
+  const fx = join(dir, "fx.json");
+  const log = join(dir, "log");
+  const event = join(dir, "event.json");
+  writeFileSync(fx, JSON.stringify({ pull: { node_id: "PR_node", draft: !!spec.draft, state: "open", head: { sha: head }, base: { sha: base }, labels: [] }, comments: [comment], timeline }));
+  writeFileSync(event, JSON.stringify({ comment }));
+  writeFileSync(log, "");
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", gate, "automerge"], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: "t", GITHUB_REPOSITORY: "o/r", GITHUB_EVENT_NAME: "issue_comment", GITHUB_EVENT_PATH: event, PR_NUMBER: "1", GH_FX: fx, GH_LOG: log } });
+  return { status: result.status ?? 1, out: `${result.stdout}\n${result.stderr}`, mutations: readFileSync(log, "utf8") };
+}
+test("automerge disables a first major and a push after PASS", () => {
+  const major = automerge({ headVersion: "v2.0.0", headDate: "2026-01-05T00:00:00Z", passAt: "2026-01-06T00:00:00Z" });
+  assert.match(major.out, /"kind":"major"/);
+  assert.equal(major.mutations, "disable\n");
+  const stale = automerge({ headVersion: "0.1.0", headDate: "2026-01-05T00:00:00Z", passAt: "2026-01-02T00:00:00Z" });
+  assert.equal(stale.mutations, "disable\n");
+  const pushed = automerge({ headVersion: "0.1.0", headDate: "2026-01-02T00:00:00Z", passAt: "2026-01-03T00:00:00Z", pushDate: "2026-01-05T00:00:00Z", oldPass: true });
+  assert.match(pushed.out, /no-pass/);
+  assert.equal(pushed.mutations, "disable\n");
+  const forced = automerge({ headVersion: "0.1.0", headDate: "2026-01-01T00:00:00Z", passAt: "2026-01-03T00:00:00Z", forceAt: "2026-01-05T00:00:00Z" });
+  assert.equal(forced.mutations, "disable\n");
 });

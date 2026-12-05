@@ -43,8 +43,8 @@ export function isProtected(file: string): boolean {
   return file.slice(file.lastIndexOf("/") + 1).startsWith("RULES");
 }
 export function isMajorBump(base: string | null, head: string | null): boolean {
-  const major = (version: string) => { const match = /^(\d+)\./.exec(version); if (!match?.[1]) throw new Error(`bad version ${version}`); return Number(match[1]); };
-  return base !== null && head !== null && major(head) > major(base);
+  const major = (version: string) => { const match = /^v?(\d+)\./i.exec(version.trim()); if (!match?.[1]) throw new Error(`bad version ${version}`); return Number(match[1]); };
+  return head !== null && major(head) >= 1 && major(head) > (base === null ? 0 : major(base));
 }
 export function trusted(note: Note): boolean {
   if (note.login === "cursor[bot]") return note.userType === "Bot" && note.appId === CURSOR_APP;
@@ -68,16 +68,14 @@ export function decide(input: DecideInput): Decision {
   if (paths.length > 0) blocks.push({ kind: "protected", paths });
   if (input.labels.includes("breaking")) blocks.push({ kind: "breaking-label" });
   if (input.breaking.length > 0) blocks.push({ kind: "breaking", changes: input.breaking });
-  if (input.baseVersion !== null && input.headVersion !== null && isMajorBump(input.baseVersion, input.headVersion)) {
-    blocks.push({ kind: "major", from: input.baseVersion, to: input.headVersion });
-  }
+  if (isMajorBump(input.baseVersion, input.headVersion)) blocks.push({ kind: "major", from: input.baseVersion ?? "0.0.0", to: input.headVersion ?? "" });
   const verdict = latestVerdict(input.notes, input.head);
   if (verdict === "FAIL") blocks.push({ kind: "fail" });
   else if (verdict !== "PASS" && verdict !== "PASS+NOTES") blocks.push({ kind: "no-pass" });
   if (blocks.length > 0) return { action: "cancel", blocks };
   const fresh = input.passAt !== null && (input.latchAt === null || Date.parse(input.passAt) > Date.parse(input.latchAt));
   if (fresh) return { action: "merge", markReady: input.draft };
-  if (!input.draft && (verdict === "PASS" || verdict === "PASS+NOTES")) return { action: "hold" };
+  if (!input.draft && input.passAt === null && (verdict === "PASS" || verdict === "PASS+NOTES")) return { action: "hold" };
   return { action: "cancel", blocks: input.draft ? [{ kind: "draft" }] : blocks };
 }
 export function failClosed(run: () => number, disable: () => void): number {
@@ -217,8 +215,11 @@ function automerge(): number {
   return failClosed(() => {
     const fetched = spawnSync("git", ["fetch", "--no-tags", "origin", `pull/${number}/head`], { encoding: "utf8" });
     if (fetched.status !== 0) throw new Error(fetched.stderr.trim() || "git fetch failed");
+    const committer = git(["log", "-1", "--format=%cI", pull.head]).trim();
+    const timeline = latestLatch(slug, number);
+    const latchAt = !timeline || Date.parse(committer) > Date.parse(timeline) ? committer : timeline;
     const decision = decide({
-      draft: pull.draft, passAt: triggeringPass(pull.head), latchAt: latestLatch(slug, number), labels: pull.labels, head: pull.head,
+      draft: pull.draft, passAt: triggeringPass(pull.head), latchAt, labels: pull.labels, head: pull.head,
       paths: git(["diff", "--name-only", "--no-renames", `${pull.base}...${pull.head}`]).split("\n").filter((file) => file !== ""),
       breaking: compareTokens(loadTokens(pull.base), loadTokens(pull.head)),
       baseVersion: versionAt(pull.base), headVersion: versionAt(pull.head), notes: loadNotes(slug, number),
