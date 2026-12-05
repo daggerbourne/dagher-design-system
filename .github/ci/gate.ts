@@ -215,8 +215,7 @@ function automerge(): number {
   return failClosed(() => {
     const fetched = spawnSync("git", ["fetch", "--no-tags", "origin", `pull/${number}/head`], { encoding: "utf8" });
     if (fetched.status !== 0) throw new Error(fetched.stderr.trim() || "git fetch failed");
-    const committer = git(["log", "-1", "--format=%cI", pull.head]).trim();
-    const timeline = latestLatch(slug, number);
+    const committer = git(["log", "-1", "--format=%cI", pull.head]).trim(), timeline = latestLatch(slug, number);
     const latchAt = !timeline || Date.parse(committer) > Date.parse(timeline) ? committer : timeline;
     const decision = decide({
       draft: pull.draft, passAt: triggeringPass(pull.head), latchAt, labels: pull.labels, head: pull.head,
