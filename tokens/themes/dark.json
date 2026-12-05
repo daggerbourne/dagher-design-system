@@ -1,0 +1,51 @@
+{
+  "color-scheme": {
+    "$value": "dark",
+    "$type": "other",
+    "$extensions": { "com.daggerbourne.property": "color-scheme" }
+  },
+  "color": {
+    "bg-deep": { "$value": "#080c10", "$type": "color", "$description": "page" },
+    "bg-surface": { "$value": "#0f1419", "$type": "color", "$description": "alt bands" },
+    "bg-elevated": { "$value": "#161d27", "$type": "color", "$description": "inputs" },
+    "bg-card": { "$value": "#1a2332", "$type": "color", "$description": "cards" },
+    "bg-disabled": { "$value": "#1e293b", "$type": "color" },
+    "text-primary": { "$value": "#f1f5f9", "$type": "color", "$description": "14.41:1 on card (worst)" },
+    "text-secondary": { "$value": "#cbd5e1", "$type": "color", "$description": "NEW: body copy on cards, 10.63:1" },
+    "text-muted": { "$value": "#94a3b8", "$type": "color", "$description": "metadata only, >=16px, 6.16:1" },
+    "link": { "$value": "#22d3ee", "$type": "color", "$description": "was #00c4d1; 8.73:1 on card" },
+    "accent-cyan": { "$value": "#00c4d1", "$type": "color", "$description": "decorative + borders" },
+    "accent-blue": { "$value": "#3b8fd9", "$type": "color", "$description": "decorative only, never text on dark <4.5" },
+    "accent-gradient": { "$value": "linear-gradient(135deg, #22d3ee, #38bdf8)", "$type": "gradient", "$description": "AA-safe gradient for primary btn" },
+    "primary": { "$value": "#22d3ee", "$type": "color" },
+    "primary-hover": { "$value": "#67e8f9", "$type": "color" },
+    "on-primary": { "$value": "#080c10", "$type": "color", "$description": "10.86:1 on --primary; site's #fff on gradient was 2.14:1" },
+    "status": {
+      "$description": "text-on-dark",
+      "error": { "$value": "#fca5a5", "$type": "color" },
+      "error-bg": { "$value": "#3a1d24", "$type": "color" },
+      "error-border": { "$value": "#f87171", "$type": "color" },
+      "success": { "$value": "#6ee7b7", "$type": "color" },
+      "success-bg": { "$value": "#0f2e2a", "$type": "color" },
+      "success-border": { "$value": "#34d399", "$type": "color" },
+      "warning": { "$value": "#fcd34d", "$type": "color" },
+      "warning-bg": { "$value": "#33290f", "$type": "color" },
+      "warning-border": { "$value": "#fbbf24", "$type": "color" },
+      "env-banner-dev-bg": { "$value": "#fbbf24", "$type": "color" },
+      "env-banner-beta-bg": { "$value": "#34d399", "$type": "color" },
+      "dev-banner-text": { "$value": "#080c10", "$type": "color" }
+    },
+    "border": { "$value": "rgba(255,255,255,0.08)", "$type": "color", "$description": "decorative dividers ONLY" },
+    "border-strong": { "$value": "#64748b", "$type": "color", "$description": "inputs, controls, tiles: >=3.32:1" },
+    "border-hover": { "$value": "#22d3ee", "$type": "color" }
+  },
+  "focus": {
+    "focus-ring": { "$value": "#67e8f9", "$type": "color" },
+    "focus": { "$value": "0 0 0 2px var(--bg-deep), 0 0 0 4px var(--focus-ring)", "$type": "shadow" }
+  },
+  "scrim": {
+    "$description": "Photo scrim (required for any text over a photo)",
+    "scrim": { "$value": "linear-gradient(to top, rgba(8,12,16,0.88) 0%, rgba(8,12,16,0.72) 60%, rgba(8,12,16,0) 100%)", "$type": "gradient" },
+    "scrim-solid": { "$value": "rgba(8,12,16,0.72)", "$type": "color" }
+  }
+}

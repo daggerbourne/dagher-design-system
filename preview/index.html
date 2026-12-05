@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>Dagher design tokens</title>
+<link rel="stylesheet" href="../dist/css/tokens.css">
+<style>
+  body { margin: 0; padding: var(--space-6); background: var(--bg-deep); color: var(--text-primary); font-family: var(--font-sans); font-size: var(--fs-body); line-height: var(--lh-body); }
+  h1 { font-size: var(--fs-h2); line-height: var(--lh-heading); letter-spacing: var(--tracking-heading); font-weight: var(--fw-bold); }
+  h2 { font-size: var(--fs-h3); font-weight: var(--fw-semibold); margin: var(--space-8) 0 var(--space-3); }
+  button { height: var(--control-h); margin-right: var(--space-2); padding: 0 var(--space-4); background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font: inherit; }
+  button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
+  .row { display: flex; flex-wrap: wrap; gap: var(--space-3); } .swatch { width: 8.5rem; }
+  .chip, .card { border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+  .chip { height: var(--space-12); } .meta { color: var(--text-muted); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
+  .card { background: var(--bg-card); padding: var(--space-4); }
+</style>
+</head>
+<body>
+<h1>Dagher tokens</h1>
+<p class="meta">Light theme tokens are not in this package.</p>
+<p><button type="button" data-theme="dark" aria-pressed="true">Dark</button><button type="button" data-theme="light" aria-pressed="false">Light</button></p>
+<h2>Color</h2><div class="row" id="color"></div>
+<h2>Type</h2><div id="type"></div>
+<h2>Spacing</h2><div id="space"></div>
+<h2>Radius</h2><div class="row" id="radius"></div>
+<h2>Shadow</h2><div class="row" id="shadow"></div>
+<script>
+const add = (parent, tag, className, text) => { const el = document.createElement(tag); if (className) el.className = className; if (text) el.textContent = text; parent.append(el); return el; };
+const grads = new Set(["--accent-gradient", "--scrim"]);
+const sections = [
+  ["color", "--bg-deep --bg-surface --bg-elevated --bg-card --bg-disabled --text-primary --text-secondary --text-muted --link --accent-cyan --accent-blue --accent-gradient --primary --primary-hover --on-primary --error --error-bg --error-border --success --success-bg --success-border --warning --warning-bg --warning-border --env-banner-dev-bg --env-banner-beta-bg --dev-banner-text --border --border-strong --border-hover --focus-ring --scrim --scrim-solid"],
+  ["type", "--fs-h1 --fs-h2 --fs-h3 --fs-lg --fs-body --fs-sm --fs-xs"],
+  ["space", "--space-1 --space-2 --space-3 --space-4 --space-5 --space-6 --space-8 --space-12 --space-20"],
+  ["radius", "--radius --radius-sm --radius-pill"],
+  ["shadow", "--shadow --shadow-glow"],
+];
+for (const [id, list] of sections) {
+  const parent = document.getElementById(id);
+  for (const name of list.split(" ")) {
+    if (id === "color") {
+      const item = add(parent, "div", "swatch");
+      add(item, "div", "chip").style[grads.has(name) ? "backgroundImage" : "background"] = `var(${name})`;
+      add(item, "div", "meta", name);
+    } else if (id === "type") {
+      add(parent, "p", "", name + " The quick brown fox").style.cssText = "font-size:var(" + name + ");margin:0 0 var(--space-2)";
+    } else if (id === "space") {
+      const row = add(parent, "div");
+      row.style.cssText = "display:flex;align-items:center;gap:var(--space-3);margin-bottom:var(--space-2)";
+      add(row, "div").style.cssText = "width:var(" + name + ");height:var(--space-3);background:var(--primary)";
+      add(row, "span", "meta", name);
+    } else if (id === "radius") add(parent, "div", "card", name).style.borderRadius = "var(" + name + ")";
+    else Object.assign(add(parent, "div", "card", name).style, { boxShadow: "var(" + name + ")", borderRadius: "var(--radius)" });
+  }
+}
+for (const button of document.querySelectorAll("button")) button.onclick = () => {
+  document.documentElement.dataset.theme = button.dataset.theme;
+  for (const other of document.querySelectorAll("button")) other.setAttribute("aria-pressed", String(other === button));
+};
+</script>
+</body>
+</html>
