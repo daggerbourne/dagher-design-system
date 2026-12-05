@@ -1,0 +1,9 @@
+{
+  "motion": {
+    "ease-out": { "$value": "cubic-bezier(.16,1,.3,1)", "$type": "cubicBezier" },
+    "ease-in": { "$value": "cubic-bezier(.7,0,.84,0)", "$type": "cubicBezier" },
+    "dur-fast": { "$value": ".15s", "$type": "duration", "$extensions": { "com.daggerbourne.reducedMotion": "0s" } },
+    "dur-step": { "$value": ".25s", "$type": "duration", "$extensions": { "com.daggerbourne.reducedMotion": "0s" } },
+    "dur-reveal": { "$value": ".4s", "$type": "duration", "$extensions": { "com.daggerbourne.reducedMotion": "0s" } }
+  }
+}
